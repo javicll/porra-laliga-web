@@ -72,8 +72,8 @@
       users: [],
       predictions: {},
       matches: FALLBACK_MATCHES,
-      currentJornada: 15,
-      nextJornada: 16,
+      currentJornada: 14,
+      nextJornada: 15,
       pastRounds: FALLBACK_PAST_ROUNDS,
       liveModeStatus: "AUTO",
       toast: ""
@@ -200,45 +200,58 @@
 
     function detectActiveJornada(parsedMatches) {
       if (!Array.isArray(parsedMatches) || parsedMatches.length === 0) {
-        return { currentJornada: 15, nextJornada: 16 };
+        return { currentJornada: 14, nextJornada: 15 };
       }
 
       const now = Date.now();
       const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
 
-      // 1. Partido en juego o pausado en fecha cercana a hoy
-      const nearLive = parsedMatches.find(m => {
+      const liveMatch = parsedMatches.find(m => {
         const t = Date.parse(m.date);
         const near = !Number.isNaN(t) ? Math.abs(t - now) <= sevenDaysMs : true;
         return near && (m.status === "IN_PLAY" || m.status === "PAUSED");
       });
-      if (nearLive) {
-        return { currentJornada: nearLive.jornada, nextJornada: nearLive.jornada + 1 };
+      if (liveMatch) {
+        const cur = Number(liveMatch.jornada) || 14;
+        return { currentJornada: cur, nextJornada: cur + 1 };
       }
 
-      // 2. Partido programado más cercano a la fecha actual
-      const upcoming = parsedMatches
+      const upcomingMatches = parsedMatches
         .filter(m => m.status === "SCHEDULED" || m.status === "TIMED")
         .map(m => ({ m, diff: Math.abs((Date.parse(m.date) || now) - now) }))
-        .sort((a, b) => a.diff - b.diff)[0];
+        .sort((a, b) => a.diff - b.diff);
 
-      if (upcoming) {
-        const j = upcoming.m.jornada;
-        return { currentJornada: j, nextJornada: j + 1 };
+      if (upcomingMatches.length > 0) {
+        const nextJ = Number(upcomingMatches[0].m.jornada) || 15;
+        const roundOfNext = parsedMatches.filter(m => Number(m.jornada) === nextJ);
+        const anyStartedInNext = roundOfNext.some(
+          m => m.status === "IN_PLAY" || m.status === "PAUSED" || m.status === "FINISHED"
+        );
+
+        if (!anyStartedInNext) {
+          return {
+            currentJornada: Math.max(1, nextJ - 1),
+            nextJornada: nextJ
+          };
+        }
+
+        return {
+          currentJornada: nextJ,
+          nextJornada: nextJ + 1
+        };
       }
 
-      // 3. Último partido finalizado más cercano a hoy
       const recentFinished = parsedMatches
         .filter(m => m.status === "FINISHED")
         .map(m => ({ m, diff: Math.abs((Date.parse(m.date) || now) - now) }))
         .sort((a, b) => a.diff - b.diff)[0];
 
       if (recentFinished) {
-        const j = recentFinished.m.jornada;
-        return { currentJornada: j, nextJornada: j + 1 };
+        const cur = Number(recentFinished.m.jornada) || 14;
+        return { currentJornada: cur, nextJornada: cur + 1 };
       }
 
-      return { currentJornada: 15, nextJornada: 16 };
+      return { currentJornada: 14, nextJornada: 15 };
     }
 
     async function loadMatchesFromApi() {
