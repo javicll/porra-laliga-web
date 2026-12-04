@@ -159,19 +159,39 @@
       return base;
     }
 
+    function computePastRoundsTotals() {
+      const totals = {};
+      (state.pastRounds || []).forEach(round => {
+        if (Number(round.jornada) === Number(state.currentJornada)) return;
+        const bonusMap = round.bonusAwarded || {};
+        (round.rows || []).forEach(row => {
+          if (!totals[row.user]) {
+            totals[row.user] = { pts: 0, wins: 0, exactos: 0 };
+          }
+          const bonus = Number(bonusMap[row.user] || 0);
+          totals[row.user].pts += Number(row.pts || 0) + bonus;
+          totals[row.user].wins += bonus > 0 ? 1 : 0;
+          totals[row.user].exactos += Number(row.exactos || 0);
+        });
+      });
+      return totals;
+    }
+
     function computeGeneralStandings() {
       const currentStand = computeCurrentJornadaStandings();
       const currentMap = Object.fromEntries(currentStand.map(r => [r.user, r]));
+      const pastTotals = computePastRoundsTotals();
 
       const list = state.users.map(u => {
         const basePts = Number(u.basePoints || 0);
         const baseWins = Number(u.baseWins || 0);
         const baseExact = Number(u.baseExact || 0);
+        const past = pastTotals[u.name] || { pts: 0, wins: 0, exactos: 0 };
         const cur = currentMap[u.name] || { pts: 0, exactos: 0, bonus: 0, isWinner: false, isTiedBonus: false };
 
-        const totalPts = basePts + cur.pts + cur.bonus;
-        const totalWins = baseWins + ((cur.isWinner || cur.isTiedBonus) ? 1 : 0);
-        const totalExact = baseExact + cur.exactos;
+        const totalPts = basePts + past.pts + cur.pts + cur.bonus;
+        const totalWins = baseWins + past.wins + ((cur.isWinner || cur.isTiedBonus) ? 1 : 0);
+        const totalExact = baseExact + past.exactos + cur.exactos;
 
         return {
           name: u.name,
@@ -295,6 +315,13 @@
           state.predictions = map;
           render();
         }, (err) => console.warn("Firestore predictions:", err));
+
+        onSnapshot(doc(db, "config", "pastRounds"), (snap) => {
+          if (snap.exists() && Array.isArray(snap.data().rounds) && snap.data().rounds.length > 0) {
+            state.pastRounds = snap.data().rounds;
+            render();
+          }
+        }, (err) => console.warn("Firestore pastRounds:", err));
       } catch (err) {
         console.warn("Error suscribiendo Firestore:", err);
       }
