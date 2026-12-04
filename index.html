@@ -198,6 +198,49 @@
       }));
     }
 
+    function detectActiveJornada(parsedMatches) {
+      if (!Array.isArray(parsedMatches) || parsedMatches.length === 0) {
+        return { currentJornada: 15, nextJornada: 16 };
+      }
+
+      const now = Date.now();
+      const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+
+      // 1. Partido en juego o pausado en fecha cercana a hoy
+      const nearLive = parsedMatches.find(m => {
+        const t = Date.parse(m.date);
+        const near = !Number.isNaN(t) ? Math.abs(t - now) <= sevenDaysMs : true;
+        return near && (m.status === "IN_PLAY" || m.status === "PAUSED");
+      });
+      if (nearLive) {
+        return { currentJornada: nearLive.jornada, nextJornada: nearLive.jornada + 1 };
+      }
+
+      // 2. Partido programado más cercano a la fecha actual
+      const upcoming = parsedMatches
+        .filter(m => m.status === "SCHEDULED" || m.status === "TIMED")
+        .map(m => ({ m, diff: Math.abs((Date.parse(m.date) || now) - now) }))
+        .sort((a, b) => a.diff - b.diff)[0];
+
+      if (upcoming) {
+        const j = upcoming.m.jornada;
+        return { currentJornada: j, nextJornada: j + 1 };
+      }
+
+      // 3. Último partido finalizado más cercano a hoy
+      const recentFinished = parsedMatches
+        .filter(m => m.status === "FINISHED")
+        .map(m => ({ m, diff: Math.abs((Date.parse(m.date) || now) - now) }))
+        .sort((a, b) => a.diff - b.diff)[0];
+
+      if (recentFinished) {
+        const j = recentFinished.m.jornada;
+        return { currentJornada: j, nextJornada: j + 1 };
+      }
+
+      return { currentJornada: 15, nextJornada: 16 };
+    }
+
     async function loadMatchesFromApi() {
       try {
         const res = await fetch("/api/laliga");
@@ -215,12 +258,9 @@
             awayGoals: m.score?.fullTime?.away ?? null
           }));
           state.matches = parsed;
-          const activeMatch = parsed.find(m => m.status === "IN_PLAY" || m.status === "PAUSED")
-            || parsed.filter(m => m.status === "FINISHED").slice(-1)[0]
-            || parsed[0];
-          const curJ = activeMatch ? activeMatch.jornada : 1;
-          state.currentJornada = curJ;
-          state.nextJornada = curJ + 1;
+          const detected = detectActiveJornada(parsed);
+          state.currentJornada = detected.currentJornada;
+          state.nextJornada = detected.nextJornada;
           render();
         }
       } catch (_) {}
