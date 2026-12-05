@@ -152,7 +152,6 @@
     }
 
     function buildComputedPastRounds() {
-      // Construye historial para jornadas anteriores a currentJornada que tengan partidos finalizados
       const finishedJornadas = [...new Set(
         state.matches
           .filter(m => Number(m.jornada) < Number(state.currentJornada) && m.status === "FINISHED")
@@ -201,9 +200,7 @@
       return totals;
     }
 
-    function computeGeneralStandings() {
-      const currentStand = computeCurrentJornadaStandings();
-      const currentMap = Object.fromEntries(currentStand.map(r => [r.user, r]));
+    function computeStandingsBeforeCurrentJornada() {
       const pastTotals = computePastRoundsTotals();
 
       const list = state.users.map(u => {
@@ -211,17 +208,34 @@
         const baseWins = Number(u.baseWins || 0);
         const baseExact = Number(u.baseExact || 0);
         const past = pastTotals[u.name] || { pts: 0, wins: 0, exactos: 0 };
-        const cur = currentMap[u.name] || { pts: 0, exactos: 0, bonus: 0, isWinner: false, isTiedBonus: false };
-
-        const totalPts = basePts + past.pts + cur.pts + cur.bonus;
-        const totalWins = baseWins + past.wins + ((cur.isWinner || cur.isTiedBonus) ? 1 : 0);
-        const totalExact = baseExact + past.exactos + cur.exactos;
 
         return {
           name: u.name,
-          pts: totalPts,
-          wins: totalWins,
-          exactos: totalExact
+          pts: basePts + past.pts,
+          wins: baseWins + past.wins,
+          exactos: baseExact + past.exactos
+        };
+      });
+
+      list.sort((a, b) => (b.pts - a.pts) || (b.wins - a.wins) || (b.exactos - a.exactos) || a.name.localeCompare(b.name));
+      return list;
+    }
+
+    function computeGeneralStandings() {
+      const currentStand = computeCurrentJornadaStandings();
+      const currentMap = Object.fromEntries(currentStand.map(r => [r.user, r]));
+      const beforeStand = computeStandingsBeforeCurrentJornada();
+      const beforeMap = Object.fromEntries(beforeStand.map(r => [r.name, r]));
+
+      const list = state.users.map(u => {
+        const before = beforeMap[u.name] || { pts: 0, wins: 0, exactos: 0 };
+        const cur = currentMap[u.name] || { pts: 0, exactos: 0, bonus: 0, isWinner: false, isTiedBonus: false };
+
+        return {
+          name: u.name,
+          pts: before.pts + cur.pts + cur.bonus,
+          wins: before.wins + ((cur.isWinner || cur.isTiedBonus) ? 1 : 0),
+          exactos: before.exactos + cur.exactos
         };
       });
 
@@ -688,7 +702,7 @@
             <div class="min-w-0 flex-1">
               <div class="text-sm font-bold text-white">Clasificación</div>
               <p class="text-xs text-slate-400 mt-1 leading-snug">
-                Tabla general por Pts, Jornadas ganadas y Resultados exactos.
+                Clasificación provisional y clasificación general previa a la jornada.
               </p>
             </div>
           </button>
@@ -793,11 +807,12 @@
       `;
     }
 
-    function renderGeneralStandingsTab(general) {
+    function renderStandingsTableCard(title, badgeText, rows) {
       return `
         <div class="bg-[#151e32] border border-slate-700/70 rounded-xl overflow-hidden">
-          <div class="px-3 py-2.5 border-b border-slate-800">
-            <h2 class="text-sm font-bold text-white">Clasificación General</h2>
+          <div class="px-3 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+            <h2 class="text-sm font-bold text-white truncate">${title}</h2>
+            ${badgeText ? `<span class="shrink-0 text-[10px] font-semibold text-emerald-300 bg-emerald-950/60 border border-emerald-700/40 px-2 py-0.5 rounded">${badgeText}</span>` : ""}
           </div>
 
           <table class="w-full table-fixed text-left border-collapse">
@@ -810,7 +825,7 @@
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-800/70 text-xs">
-              ${general.map((row, idx) => `
+              ${rows.map((row, idx) => `
                 <tr class="${row.name === state.currentUser ? "bg-emerald-950/30" : ""}">
                   <td class="py-2.5 pl-2.5 pr-1 font-semibold text-white truncate">
                     <span class="text-slate-400 mr-1">${idx + 1}.</span>${row.name}
@@ -822,6 +837,16 @@
               `).join("")}
             </tbody>
           </table>
+        </div>
+      `;
+    }
+
+    function renderGeneralStandingsTab(general) {
+      const beforeStand = computeStandingsBeforeCurrentJornada();
+      return `
+        <div class="space-y-3.5">
+          ${renderStandingsTableCard("Clasificación provisional", `Incluye J.${state.currentJornada}`, general)}
+          ${renderStandingsTableCard("Clasificación general", `Antes de J.${state.currentJornada}`, beforeStand)}
         </div>
       `;
     }
