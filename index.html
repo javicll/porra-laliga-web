@@ -51,18 +51,6 @@
       { id: "m5", jornada: 15, home: "R. Sociedad", away: "Villarreal", date: "2026-12-06T16:15:00Z", status: "SCHEDULED", homeGoals: null, awayGoals: null }
     ];
 
-    const FALLBACK_PAST_ROUNDS = [
-      {
-        jornada: 14,
-        bonusAwarded: { "Carlos": 5, "Lucía": 0, "Mateo": 0 },
-        rows: [
-          { user: "Carlos", pts: 18, exactos: 3 },
-          { user: "Lucía", pts: 15, exactos: 2 },
-          { user: "Mateo", pts: 12, exactos: 1 }
-        ]
-      }
-    ];
-
     const state = {
       screen: "auth",
       authMode: null,
@@ -74,7 +62,7 @@
       matches: FALLBACK_MATCHES,
       currentJornada: 14,
       nextJornada: 15,
-      pastRounds: FALLBACK_PAST_ROUNDS,
+      pastRounds: [],
       liveModeStatus: "AUTO",
       toast: ""
     };
@@ -124,8 +112,8 @@
       return roundMatches.some(m => m.status === "IN_PLAY" || m.status === "PAUSED" || m.status === "FINISHED");
     }
 
-    function computeCurrentJornadaStandings() {
-      const jornadaMatches = state.matches.filter(m => m.jornada === state.currentJornada);
+    function computeStandingsForJornada(jornadaNum) {
+      const jornadaMatches = state.matches.filter(m => Number(m.jornada) === Number(jornadaNum));
       const base = state.users.map(u => {
         let pts = 0;
         let exactos = 0;
@@ -159,9 +147,45 @@
       return base;
     }
 
+    function computeCurrentJornadaStandings() {
+      return computeStandingsForJornada(state.currentJornada);
+    }
+
+    function buildComputedPastRounds() {
+      // Construye historial para jornadas anteriores a currentJornada que tengan partidos finalizados
+      const finishedJornadas = [...new Set(
+        state.matches
+          .filter(m => Number(m.jornada) < Number(state.currentJornada) && m.status === "FINISHED")
+          .map(m => Number(m.jornada))
+      )].sort((a, b) => b - a);
+
+      const savedMap = new Map((state.pastRounds || []).map(r => [Number(r.jornada), r]));
+
+      finishedJornadas.forEach(jNum => {
+        if (!savedMap.has(jNum)) {
+          const stand = computeStandingsForJornada(jNum);
+          const hasAnyPred = stand.some(r => r.pts > 0 || r.exactos > 0);
+          if (hasAnyPred) {
+            const bonusAwarded = {};
+            stand.forEach(r => {
+              bonusAwarded[r.user] = r.bonus || 0;
+            });
+            savedMap.set(jNum, {
+              jornada: jNum,
+              bonusAwarded,
+              rows: stand.map(r => ({ user: r.user, pts: r.pts, exactos: r.exactos }))
+            });
+          }
+        }
+      });
+
+      return Array.from(savedMap.values()).sort((a, b) => Number(b.jornada) - Number(a.jornada));
+    }
+
     function computePastRoundsTotals() {
       const totals = {};
-      (state.pastRounds || []).forEach(round => {
+      const rounds = buildComputedPastRounds();
+      rounds.forEach(round => {
         if (Number(round.jornada) === Number(state.currentJornada)) return;
         const bonusMap = round.bonusAwarded || {};
         (round.rows || []).forEach(row => {
@@ -274,6 +298,21 @@
       return { currentJornada: 14, nextJornada: 15 };
     }
 
+    async function syncPastRoundsIfNeeded() {
+      if (!db || state.users.length === 0 || Object.keys(state.predictions).length === 0) return;
+      const computed = buildComputedPastRounds();
+      const prevJson = JSON.stringify(state.pastRounds || []);
+      const nextJson = JSON.stringify(computed);
+      if (computed.length > 0 && prevJson !== nextJson) {
+        state.pastRounds = computed;
+        try {
+          await setDoc(doc(db, "config", "pastRounds"), { rounds: computed }, { merge: true });
+        } catch (err) {
+          console.warn("Error guardando pastRounds:", err);
+        }
+      }
+    }
+
     async function loadMatchesFromApi() {
       try {
         const res = await fetch("/api/laliga");
@@ -294,6 +333,7 @@
           const detected = detectActiveJornada(parsed);
           state.currentJornada = detected.currentJornada;
           state.nextJornada = detected.nextJornada;
+          await syncPastRoundsIfNeeded();
           render();
         }
       } catch (_) {}
@@ -306,6 +346,7 @@
           const arr = [];
           snap.forEach(d => arr.push({ id: d.id, ...d.data() }));
           state.users = arr;
+          syncPastRoundsIfNeeded();
           render();
         }, (err) => console.warn("Firestore users:", err));
 
@@ -313,11 +354,12 @@
           const map = {};
           snap.forEach(d => { map[d.id] = d.data(); });
           state.predictions = map;
+          syncPastRoundsIfNeeded();
           render();
         }, (err) => console.warn("Firestore predictions:", err));
 
         onSnapshot(doc(db, "config", "pastRounds"), (snap) => {
-          if (snap.exists() && Array.isArray(snap.data().rounds) && snap.data().rounds.length > 0) {
+          if (snap.exists() && Array.isArray(snap.data().rounds)) {
             state.pastRounds = snap.data().rounds;
             render();
           }
@@ -908,9 +950,18 @@
     }
 
     function renderHistoryTab() {
+      const rounds = buildComputedPastRounds();
+      if (!rounds || rounds.length === 0) {
+        return `
+          <div class="bg-[#151e32] border border-slate-700/70 rounded-xl p-4 text-center text-xs text-slate-400">
+            Todavía no hay jornadas anteriores cerradas con resultados registrados.
+          </div>
+        `;
+      }
+
       return `
         <div class="space-y-3">
-          ${state.pastRounds.map(pr => `
+          ${rounds.map(pr => `
             <div class="bg-[#151e32] border border-slate-700/70 rounded-xl overflow-hidden">
               <div class="px-3 py-2.5 border-b border-slate-800 flex items-center justify-between">
                 <h3 class="text-sm font-bold text-white">Jornada ${pr.jornada}</h3>
@@ -925,15 +976,19 @@
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-800/70 text-xs">
-                  ${pr.rows.map((r, i) => `
-                    <tr>
-                      <td class="py-2.5 pl-2.5 pr-1 font-semibold text-white truncate">
-                        <span class="text-slate-400 mr-1">${i + 1}.</span>${r.user}
-                      </td>
-                      <td class="py-2.5 px-1 text-center font-extrabold text-emerald-400">${r.pts}</td>
-                      <td class="py-2.5 pl-1 pr-2.5 text-center text-slate-200">${r.exactos}</td>
-                    </tr>
-                  `).join("")}
+                  ${(pr.rows || []).map((r, i) => {
+                    const bonus = Number((pr.bonusAwarded || {})[r.user] || 0);
+                    return `
+                      <tr>
+                        <td class="py-2.5 pl-2.5 pr-1 font-semibold text-white truncate">
+                          <span class="text-slate-400 mr-1">${i + 1}.</span>${r.user}
+                          ${bonus > 0 ? `<span class="ml-1 text-[10px] text-amber-300 font-bold">+${bonus}</span>` : ""}
+                        </td>
+                        <td class="py-2.5 px-1 text-center font-extrabold text-emerald-400">${r.pts}</td>
+                        <td class="py-2.5 pl-1 pr-2.5 text-center text-slate-200">${r.exactos}</td>
+                      </tr>
+                    `;
+                  }).join("")}
                 </tbody>
               </table>
             </div>
